@@ -18,7 +18,12 @@ async function until(condition: () => boolean, ms = 5000) {
   }
 }
 async function fixture(t: TestContext) {
-  const service = http.createServer((_, res) => res.end('Foundry Virtual Tabletop'));
+  const service = http.createServer((req, res) => {
+    if (req.url === '/') {
+      res.writeHead(302, { location: '/join' });
+      res.end();
+    } else res.end('Foundry Virtual Tabletop');
+  });
   const ws = new WebSocketServer({ server: service });
   ws.on('connection', (client) => client.on('message', (msg) => client.send(msg)));
   service.listen(0, LOOPBACK);

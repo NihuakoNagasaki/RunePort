@@ -113,7 +113,7 @@ function createForm(card?: LobbyCard) {
   <div id="foundry-extra" class="stack" ${tcp ? 'hidden' : ''}>
     <details><summary>Параметры Foundry</summary>
       <div class="stack"><label>Префикс пути<input name="prefix" maxlength="64" value="${esc(card?.prefix ?? f.prefix)}" placeholder="Без префикса"></label>
-      <label class="check"><input type="checkbox" name="secure" ${(card?.secure ?? f.secure) ? 'checked' : ''}>Сервер использует HTTPS</label></div>
+      <label class="check"><input type="checkbox" name="secure" ${(card?.secure ?? f.secure) ? 'checked' : ''}>Сервер использует HTTPS</label><p>Для защиты Setup режим Foundry поддерживает только локальный HTTP. Туннель между участниками шифруется.</p></div>
     </details>${warn()}
   </div>
   <div id="tcp-extra" class="warn" ${!tcp ? 'hidden' : ''}>${icon('info')} Участники получат доступ к этому сервису как с вашего ПК. Выбирайте только доверенный игровой сервер.</div>
@@ -265,7 +265,7 @@ function settings() {
     <label>Адрес HTTPS<input type="url" name="relay" maxlength="511" placeholder="По умолчанию — публичные узлы iroh" value="${esc(p.relay)}"></label>
     <p>Если используете свой сервер, укажите одинаковый адрес у ведущего и игроков. Для возврата к публичным узлам очистите поле.</p>
    </div></details>
-  <hr><p>Профиль и ключи защищены учётной записью Windows. RunePort 1.1.0 · x64</p>
+  <hr><p>Профиль и ключи защищены учётной записью Windows. RunePort 1.1.1 · x64</p>
   <div class="actions"><button class="primary" ${data.session ? 'disabled' : ''}>Сохранить</button></div></form>`;
 }
 function render() {

@@ -20,7 +20,7 @@ function abort(stream: BiStream) {
 }
 
 // Each TCP connection owns one independent QUIC stream, including its half-closes.
-async function bridge(socket: net.Socket, stream: BiStream) {
+async function bridge(socket: net.Socket, stream: BiStream, upstreamActivity: () => void = () => {}) {
   if (socket.destroyed) {
     abort(stream);
     return;
@@ -34,7 +34,10 @@ async function bridge(socket: net.Socket, stream: BiStream) {
   try {
     await Promise.all([
       (async () => {
-        for await (const chunk of socket) await send.writeAll(chunk);
+        for await (const chunk of socket) {
+          upstreamActivity();
+          await send.writeAll(chunk);
+        }
         if (!socket.readableEnded) throw new Error('TCP reset');
         await send.finish();
       })(),
@@ -62,6 +65,10 @@ async function bridge(socket: net.Socket, stream: BiStream) {
 export class Pipes {
   private sockets = new Set<net.Socket>();
   private stopped = false;
+  private lastActivity = 0;
+  get recentlyActive() {
+    return this.lastActivity > 0 && Date.now() - this.lastActivity < 30000;
+  }
   private track(socket: net.Socket) {
     this.sockets.add(socket);
     socket.on('error', () => socket.destroy());
@@ -81,7 +88,9 @@ export class Pipes {
       const ready = once(socket, 'connect');
       socket.connect(port, LOOPBACK);
       await deadline(ready, 5000, 'Сервис не отвечает.');
-      await bridge(socket, stream);
+      await bridge(socket, stream, () => {
+        this.lastActivity = Date.now();
+      });
     } catch {
       abort(stream);
       socket.destroy();

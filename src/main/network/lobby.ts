@@ -1,7 +1,8 @@
 import { randomUUID } from 'node:crypto';
 import type net from 'node:net';
 import type { Connection, Endpoint, Incoming } from '@number0/iroh';
-import { available, foundryUrl } from '../foundry';
+import { available, foundryUrl, probeFoundry } from '../foundry';
+import { FoundryGate } from './foundry-gate';
 import {
   check,
   cleanName,
@@ -28,8 +29,14 @@ import {
 } from './transport';
 import { deadline, listenLocal, MAX_STREAMS, Pipes } from './tunnel';
 import { Recovery, RECOVERY_MS, SessionEnded } from './reconnect';
+import { PasswordQueue } from './password-queue';
 
-type Hello = { name: string; token: string; resumable?: boolean; resume?: string };
+type Hello = {
+  name: string;
+  token: string;
+  resumable?: boolean;
+  resume?: string;
+};
 type Result =
   | { code: 'invalid' | 'password' | 'wrong' | 'busy' | 'expired' }
   | { code: 'ok'; info: LobbyInfo; host: string; ticket?: string };
@@ -72,10 +79,10 @@ export class Lobby {
   private peers = new Map<string, Peer>();
   private pending = new Set<Connection>();
   private opening = 0;
-  private checking = 0;
-  private failures: number[] = [];
+  private readonly passwords = new PasswordQueue();
   private server?: net.Server;
   private watching?: NodeJS.Timeout;
+  private gate?: FoundryGate;
   private stopped = false;
   private signalStop!: () => void;
   readonly stoppedPromise = new Promise<void>((resolve) => {
@@ -90,6 +97,8 @@ export class Lobby {
   private ticket?: string;
   private monitor?: NodeJS.Timeout;
   private hadRelay = false;
+  private initialRelayDeadline = 0;
+  private relayExhausted = false;
   private readonly recovery: Recovery;
   constructor(
     private readonly user: string,
@@ -103,6 +112,7 @@ export class Lobby {
         // Existing direct connections can still work without the signalling relay.
         if (this.current?.privateKey && this.ep && !this.ep.isClosed() && this.peers.size) {
           this.hadRelay = false;
+          this.relayExhausted = true;
           this.changed();
           return;
         }
@@ -142,13 +152,27 @@ export class Lobby {
     check(room.privateKey && !this.ep, 'Неверный профиль лобби.');
     const info = room.info;
     check(
-      await available(info),
-      info.kind === 'foundry'
-        ? 'Foundry VTT не найден на порту ' +
-            info.port +
-            '. Запустите Foundry и проверьте порт, HTTPS и префикс пути.'
-        : 'Нет ответа на 127.0.0.1:' + info.port + '. Сначала запустите локальный сервис.',
+      !info.secure || info.kind !== 'foundry',
+      'Режим Foundry HTTPS не поддерживает защиту Setup. Используйте HTTP Foundry внутри зашифрованного туннеля RunePort.',
     );
+    if (info.kind === 'foundry') {
+      const status = await probeFoundry(info);
+      check(status !== 'setup', 'Foundry открыт в Setup. Запустите игровой мир перед открытием лобби.');
+      check(
+        status === 'game',
+        'Foundry VTT не найден на порте ' + info.port + '. Запустите игровой мир и проверьте настройки.',
+      );
+      check(!this.stopped, 'Отменено.');
+      this.gate = new FoundryGate(info, () =>
+        this.end('Foundry перешел в Setup. Лобби закрыто для безопасности.'),
+      );
+      await this.gate.start();
+    } else {
+      check(
+        await available(info),
+        'Нет ответа на 127.0.0.1:' + info.port + '. Сначала запустите целевой сервер.',
+      );
+    }
     const ep = await this.bind(room.privateKey);
     const invite = parseInvite(room.invite);
     check(ep.id().equals(invite.peer), 'Повреждён профиль лобби.');
@@ -157,20 +181,42 @@ export class Lobby {
     this.url = foundryUrl(info, this.port);
     this.since = Date.now();
     this.hadRelay = this.relayReady();
+    this.initialRelayDeadline = Date.now() + 12000;
     this.listen(ep, room, invite.token);
     this.monitor = setInterval(() => {
       this.tickets.prune();
       if (this.relayReady()) {
         this.hadRelay = true;
+        this.relayExhausted = false;
         this.recovery.stop();
-      } else if (this.hadRelay) this.recovery.start();
+      } else if (this.relayExhausted && !this.peers.size) {
+        this.end('Сеть недоступна. Лобби закрыто.');
+      } else if (!this.relayExhausted && (this.hadRelay || Date.now() >= this.initialRelayDeadline)) {
+        this.recovery.start();
+      }
     }, 2000);
-    if (info.kind === 'foundry') {
-      let missed = 0;
+    if (this.gate) {
+      let offline = 0;
+      let unhealthySince = 0;
+      let probing = false;
       this.watching = setInterval(async () => {
-        missed = (await available(info)) ? 0 : missed + 1;
-        if (missed >= 2) this.end('Foundry перестал отвечать. Лобби закрыто.');
-      }, 12000);
+        if (this.stopped || probing) return;
+        probing = true;
+        try {
+          const status = await this.gate!.inspect(true);
+          if (this.stopped) return;
+          if (status === 'setup') return; // gate closes synchronously on confirmation
+          offline = status === 'offline' ? offline + 1 : 0;
+          if (status === 'game' || [...this.peers.values()].some((p) => p.pipes.recentlyActive))
+            unhealthySince = 0;
+          else if (!unhealthySince) unhealthySince = Date.now();
+          if (offline >= 2 || (unhealthySince && Date.now() - unhealthySince >= 90000)) {
+            this.end('Foundry перестал отвечать. Лобби закрыто.');
+          }
+        } finally {
+          probing = false;
+        }
+      }, 3000);
     }
   }
   private relayReady() {
@@ -186,7 +232,10 @@ export class Lobby {
   networkChanged() {
     if (this.stopped) return;
     if (this.recovery.state?.nextAt) this.retryNow();
-    else void this.ep?.networkChange().catch(() => {});
+    else {
+      this.relayExhausted = false;
+      void this.ep?.networkChange().catch(() => {});
+    }
   }
   private listen(ep: Endpoint, room: Room, token: Buffer) {
     void this.acceptLoop(ep, room, token)
@@ -260,7 +309,7 @@ export class Lobby {
       previous?.close();
       this.pending.delete(conn);
       void send(conn, { code: 'ok', info: room.info, host: this.user, ticket })
-        .then(() => this.forward(peer, room.info.port))
+        .then(() => this.forward(peer, this.gate?.port ?? room.info.port))
         .finally(() => {
           if (this.peers.get(id) === peer) {
             this.peers.delete(id);
@@ -292,19 +341,12 @@ export class Lobby {
       await send(conn, { code: 'password' });
       const password = await receive<string>(conn);
       validatePassword(password);
-      this.failures = this.failures.filter((t) => t > Date.now() - 60000);
-      if (this.failures.length >= 6 || this.checking >= 2) return reject('busy');
-      this.checking++;
-      let ok: boolean;
-      try {
-        ok = await verify(password, room.verifier);
-      } finally {
-        this.checking--;
-      }
-      if (!ok) {
-        this.failures.push(Date.now());
-        return reject('wrong');
-      }
+      const ok = await this.passwords.check(
+        () => verify(password, room.verifier!),
+        () => this.stopped || !this.pending.has(conn) || !!conn.closeReason(),
+      );
+      if (ok === 'busy') return reject('busy');
+      if (!ok) return reject('wrong');
     }
     return { name, resumable: hello.resumable === true };
   }
@@ -316,7 +358,12 @@ export class Lobby {
     }
   }
   private async authenticate(conn: Connection, token: Buffer, password: string, resume?: string) {
-    await send(conn, { name: this.user, token: token.toString('base64url'), resumable: true, resume });
+    await send(conn, {
+      name: this.user,
+      token: token.toString('base64url'),
+      resumable: true,
+      resume,
+    });
     let answer = await receive<Result>(conn);
     if (resume && answer.code !== 'ok') {
       throw new SessionEnded('Ведущий завершил сеанс или отозвал доступ.');
@@ -335,7 +382,11 @@ export class Lobby {
         'Ошибка подтверждения сеанса.',
       );
     if (resume && resume !== answer.ticket) throw new SessionEnded('Сеанс изменился.');
-    return { info: validateLobby(answer.info), name: cleanName(answer.host), ticket: answer.ticket };
+    return {
+      info: validateLobby(answer.info),
+      name: cleanName(answer.host),
+      ticket: answer.ticket,
+    };
   }
   private attach(conn: Connection, name: string) {
     const id = conn.remoteId().toString();
@@ -438,9 +489,11 @@ export class Lobby {
     this.guestKey?.fill(0);
     this.guestKey = undefined;
     this.tickets.clear();
+    this.passwords.close();
     clearInterval(this.monitor);
     clearInterval(this.watching);
     this.server?.close();
+    this.gate?.close();
     for (const conn of this.pending) hangup(conn);
     this.pending.clear();
     for (const p of this.peers.values()) p.close(this.current?.privateKey ? 'stop' : 'leave');
