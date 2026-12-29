@@ -10,17 +10,29 @@ import {
   PasswordRequired,
   portNumber,
   Room,
+  SessionTickets,
   UserError,
   validateLobby,
   validatePassword,
   verify,
 } from '../security';
-import { connect, endpoint, hangup, keepAlive, member, Network } from './transport';
+import {
+  connect,
+  endpoint,
+  hangup,
+  keepAlive,
+  member,
+  Network,
+  isIntentional,
+  CloseIntent,
+} from './transport';
 import { deadline, listenLocal, MAX_STREAMS, Pipes } from './tunnel';
+import { Recovery, RECOVERY_MS, SessionEnded } from './reconnect';
 
-type Hello = { name: string; token: string };
+type Hello = { name: string; token: string; resumable?: boolean; resume?: string };
 type Result =
-  { code: 'invalid' | 'password' | 'wrong' | 'busy' } | { code: 'ok'; info: LobbyInfo; host: string };
+  | { code: 'invalid' | 'password' | 'wrong' | 'busy' | 'expired' }
+  | { code: 'ok'; info: LobbyInfo; host: string; ticket?: string };
 async function send(conn: Connection, value: unknown) {
   const stream = await conn.openUni();
   await stream.writeAll(Buffer.from(JSON.stringify(value)));
@@ -34,16 +46,25 @@ async function receive<T>(conn: Connection): Promise<T> {
 class Peer {
   pipes = new Pipes();
   timer: NodeJS.Timeout;
+  private lastSeen = Date.now();
   constructor(
     readonly conn: Connection,
     readonly name: string,
   ) {
-    this.timer = keepAlive(conn);
+    this.timer = keepAlive(conn, () => {
+      this.lastSeen = Date.now();
+    });
   }
-  close() {
+  status(): Member {
+    const info = member(this.conn, this.name);
+    // Let iroh migrate paths without interrupting an established browser socket.
+    if (Date.now() - this.lastSeen > 18000) return { ...info, path: 'waiting', latency: 0 };
+    return info;
+  }
+  close(intent?: CloseIntent) {
     clearInterval(this.timer);
+    hangup(this.conn, intent);
     this.pipes.close();
-    hangup(this.conn);
   }
 }
 export class Lobby {
@@ -64,11 +85,32 @@ export class Lobby {
   private port = 0;
   private url = '';
   private current?: Room;
+  private readonly tickets = new SessionTickets();
+  private guestKey?: Uint8Array;
+  private ticket?: string;
+  private monitor?: NodeJS.Timeout;
+  private hadRelay = false;
+  private readonly recovery: Recovery;
   constructor(
     private readonly user: string,
     private readonly network: Network,
     private readonly onEnd: (message: string) => void,
-  ) {}
+    private readonly changed: () => void = () => {},
+  ) {
+    this.recovery = new Recovery(
+      () => (this.current?.privateKey ? this.restoreHost() : this.restoreGuest()),
+      (message) => {
+        // Existing direct connections can still work without the signalling relay.
+        if (this.current?.privateKey && this.ep && !this.ep.isClosed() && this.peers.size) {
+          this.hadRelay = false;
+          this.changed();
+          return;
+        }
+        this.end(message + ' Откройте лобби заново.');
+      },
+      changed,
+    );
+  }
 
   get addressForTest() {
     return this.network.localTest ? this.ep?.boundSockets().find((a) => a.startsWith('127.')) : undefined;
@@ -81,16 +123,14 @@ export class Lobby {
       since: this.since,
       localPort: this.port,
       url: this.url,
-      members: [...this.peers.values()].map((p) => member(p.conn, p.name)),
-      reachable:
-        !this.current.privateKey ||
-        !!this.network.localTest ||
-        !!this.ep?.homeRelayStatus().some((status) => status.isConnected),
+      members: [...this.peers.values()].map((p) => p.status()),
+      reachable: this.current.privateKey ? this.relayReady() : this.peers.size > 0,
+      recovery: this.recovery.state,
     };
   }
   private async bind(secret?: string) {
     check(!this.stopped, 'Отменено.');
-    const ep = await endpoint(this.network, secret);
+    const ep = await endpoint(this.network, secret, this.guestKey);
     if (this.stopped) {
       await ep.close();
       throw new UserError('Отменено.');
@@ -116,9 +156,15 @@ export class Lobby {
     this.port = info.port;
     this.url = foundryUrl(info, this.port);
     this.since = Date.now();
-    void this.acceptLoop(ep, room, invite.token).catch(() =>
-      this.end('Сетевая служба остановилась. Запустите лобби заново.'),
-    );
+    this.hadRelay = this.relayReady();
+    this.listen(ep, room, invite.token);
+    this.monitor = setInterval(() => {
+      this.tickets.prune();
+      if (this.relayReady()) {
+        this.hadRelay = true;
+        this.recovery.stop();
+      } else if (this.hadRelay) this.recovery.start();
+    }, 2000);
     if (info.kind === 'foundry') {
       let missed = 0;
       this.watching = setInterval(async () => {
@@ -127,48 +173,100 @@ export class Lobby {
       }, 12000);
     }
   }
+  private relayReady() {
+    return (
+      !!this.ep &&
+      !this.ep.isClosed() &&
+      (!!this.network.localTest || this.ep.homeRelayStatus().some((status) => status.isConnected))
+    );
+  }
+  retryNow() {
+    this.recovery.retryNow();
+  }
+  networkChanged() {
+    if (this.stopped) return;
+    if (this.recovery.state?.nextAt) this.retryNow();
+    else void this.ep?.networkChange().catch(() => {});
+  }
+  private listen(ep: Endpoint, room: Room, token: Buffer) {
+    void this.acceptLoop(ep, room, token)
+      .catch(() => {})
+      .finally(() => {
+        if (this.stopped || this.ep !== ep) return;
+        this.ep = undefined;
+        for (const conn of this.pending) hangup(conn);
+        this.pending.clear();
+        for (const [id, peer] of this.peers) {
+          this.tickets.pause(id, RECOVERY_MS);
+          peer.close();
+        }
+        this.peers.clear();
+        void ep.close().catch(() => {});
+        this.recovery.start();
+      });
+  }
+  private async restoreHost() {
+    const room = this.current!;
+    if (!this.ep) {
+      const ep = await this.bind(room.privateKey);
+      this.listen(ep, room, parseInvite(room.invite).token);
+    }
+    if (this.relayReady()) return true;
+    await deadline(this.ep!.networkChange(), 4000, 'Нет связи с ретранслятором.');
+    return this.relayReady();
+  }
   private async acceptLoop(ep: Endpoint, room: Room, token: Buffer) {
     while (!this.stopped) {
       const incoming = await ep.acceptNext();
-      if (!incoming) {
-        this.end('Сетевое соединение закрыто.');
-        return;
-      }
-      if (this.stopped || this.opening >= 12 || this.peers.size >= 24) {
+      if (!incoming) return;
+      if (this.stopped || this.opening >= 12) {
         await incoming.refuse().catch(() => {});
         continue;
       }
       this.opening++;
-      void this.accept(incoming, room, token)
+      void this.accept(ep, incoming, room, token)
         .catch(() => {})
         .finally(() => this.opening--);
     }
   }
-  private async accept(incoming: Incoming, room: Room, token: Buffer) {
+  private async accept(ep: Endpoint, incoming: Incoming, room: Room, token: Buffer) {
     const handshake = (await incoming.accept()).connect();
     let conn: Connection;
     try {
       conn = await deadline(handshake, 15000, 'Время ожидания истекло.');
     } catch {
-      void handshake.then(hangup, () => {});
+      void handshake.then(
+        (conn) => hangup(conn),
+        () => {},
+      );
       return;
     }
-    if (this.stopped) {
+    if (this.stopped || ep !== this.ep) {
       hangup(conn);
       return;
     }
     this.pending.add(conn);
     try {
-      const name = await deadline(this.authorize(conn, room, token), 75000, 'Время ожидания истекло.');
-      if (this.stopped || !name) return;
+      const auth = await deadline(this.authorize(conn, room, token), 75000, 'Время ожидания истекло.');
+      if (this.stopped || ep !== this.ep || !auth) return;
       const id = conn.remoteId().toString();
-      if (this.peers.has(id) || this.peers.size >= 24) return;
-      const peer = new Peer(conn, name);
+      const previous = this.peers.get(id);
+      if ((previous && !auth.resume) || (!previous && this.peers.size >= 24)) return;
+      if (auth.resume && !this.tickets.accepts(id, auth.resume)) return;
+      const ticket = auth.resume ?? (auth.resumable ? this.tickets.issue(id) : undefined);
+      this.tickets.active(id);
+      const peer = new Peer(conn, auth.name);
       this.peers.set(id, peer);
+      previous?.close();
       this.pending.delete(conn);
-      void this.forward(peer, room.info.port)
+      void send(conn, { code: 'ok', info: room.info, host: this.user, ticket })
+        .then(() => this.forward(peer, room.info.port))
         .finally(() => {
-          if (this.peers.get(id) === peer) this.peers.delete(id);
+          if (this.peers.get(id) === peer) {
+            this.peers.delete(id);
+            if (isIntentional(conn.closeReason() ?? '', 'leave')) this.tickets.revoke(id);
+            else this.tickets.pause(id, RECOVERY_MS);
+          }
           peer.close();
         })
         .catch(() => {});
@@ -177,7 +275,7 @@ export class Lobby {
     }
   }
   private async authorize(conn: Connection, room: Room, token: Buffer) {
-    const reject = async (code: 'invalid' | 'wrong' | 'busy') => {
+    const reject = async (code: 'invalid' | 'wrong' | 'busy' | 'expired') => {
       await send(conn, { code });
       // Give the peer time to receive the error before closing QUIC.
       await deadline(conn.closed(), 2500, '').catch(() => {});
@@ -186,6 +284,10 @@ export class Lobby {
     const hello = await receive<Hello>(conn);
     if (!matchesToken(hello.token, token)) return reject('invalid');
     const name = cleanName(hello.name);
+    if (hello.resume !== undefined) {
+      if (!this.tickets.accepts(conn.remoteId().toString(), hello.resume)) return reject('expired');
+      return { name, resume: hello.resume };
+    }
     if (room.verifier) {
       await send(conn, { code: 'password' });
       const password = await receive<string>(conn);
@@ -204,8 +306,7 @@ export class Lobby {
         return reject('wrong');
       }
     }
-    await send(conn, { code: 'ok', info: room.info, host: this.user });
-    return name;
+    return { name, resumable: hello.resumable === true };
   }
   private async forward(peer: Peer, port: number) {
     peer.conn.setMaxConcurrentBiStreams(BigInt(MAX_STREAMS));
@@ -214,9 +315,12 @@ export class Lobby {
       void peer.pipes.host(stream, port);
     }
   }
-  private async authenticate(conn: Connection, token: Buffer, password: string) {
-    await send(conn, { name: this.user, token: token.toString('base64url') });
+  private async authenticate(conn: Connection, token: Buffer, password: string, resume?: string) {
+    await send(conn, { name: this.user, token: token.toString('base64url'), resumable: true, resume });
     let answer = await receive<Result>(conn);
+    if (resume && answer.code !== 'ok') {
+      throw new SessionEnded('Ведущий завершил сеанс или отозвал доступ.');
+    }
     if (answer.code === 'password') {
       if (!password) throw new PasswordRequired('Для входа нужен пароль лобби.');
       await send(conn, password);
@@ -225,7 +329,60 @@ export class Lobby {
     if (answer.code === 'busy') throw new UserError('Слишком много попыток. Повторите через минуту.');
     if (answer.code === 'wrong') throw new PasswordRequired('Неверный пароль лобби.');
     check(answer.code === 'ok', 'Ключ недействителен. Запросите новый у ведущего.');
-    return { info: validateLobby(answer.info), name: cleanName(answer.host) };
+    if (answer.ticket !== undefined)
+      check(
+        typeof answer.ticket === 'string' && /^[a-zA-Z0-9_-]{32}$/.test(answer.ticket),
+        'Ошибка подтверждения сеанса.',
+      );
+    if (resume && resume !== answer.ticket) throw new SessionEnded('Сеанс изменился.');
+    return { info: validateLobby(answer.info), name: cleanName(answer.host), ticket: answer.ticket };
+  }
+  private attach(conn: Connection, name: string) {
+    const id = conn.remoteId().toString();
+    const host = new Peer(conn, name);
+    this.pending.delete(conn);
+    this.peers.set(id, host);
+    void conn
+      .closed()
+      .catch(() => '')
+      .then((reason) => {
+        if (this.stopped || this.peers.get(id) !== host) return;
+        this.peers.delete(id);
+        host.close();
+        if (isIntentional(reason, 'kick')) return this.end('Ведущий отключил вас от лобби.');
+        if (isIntentional(reason, 'stop')) return this.end('Ведущий остановил лобби.');
+        if (!this.ticket) return this.end('Соединение прервано. Войдите в лобби заново.');
+        this.recovery.start();
+      });
+  }
+  private async restoreGuest() {
+    const room = this.current!;
+    const { peer, token } = parseInvite(room.invite);
+    if (!this.ticket || !this.guestKey) throw new SessionEnded('Сеанс завершён.');
+    const ep = this.ep && !this.ep.isClosed() ? this.ep : await this.bind();
+    const conn = await connect(ep, peer, this.network);
+    this.pending.add(conn);
+    try {
+      if (this.stopped || !this.ticket) return false;
+      const { info, name } = await deadline(
+        this.authenticate(conn, token, '', this.ticket),
+        78000,
+        'Ведущий не ответил вовремя.',
+      );
+      if (this.stopped || conn.closeReason()) return false;
+      if (
+        info.kind !== room.info.kind ||
+        info.port !== room.info.port ||
+        info.secure !== room.info.secure ||
+        info.prefix !== room.info.prefix
+      ) {
+        throw new SessionEnded('Настройки лобби изменились.');
+      }
+      this.attach(conn, name);
+      return true;
+    } finally {
+      if (this.pending.delete(conn)) hangup(conn);
+    }
   }
   async join(raw: string, password: string, requested: number, saved?: Room): Promise<Room> {
     validatePassword(password);
@@ -238,16 +395,13 @@ export class Lobby {
       throw new UserError('Отменено.');
     }
     this.pending.add(conn);
-    const { info, name } = await deadline(
+    const { info, name, ticket } = await deadline(
       this.authenticate(conn, token, password),
       78000,
       'Ведущий не ответил вовремя.',
     );
     check(!this.stopped, 'Отменено.');
-    const host = new Peer(conn, name);
-    this.pending.delete(conn);
-    this.peers.set(peer.toString(), host);
-    const local = await listenLocal(requested, host.pipes, conn);
+    const local = await listenLocal(requested, () => this.peers.get(peer.toString()));
     if (this.stopped) {
       local.server.close();
       throw new UserError('Отменено.');
@@ -259,15 +413,15 @@ export class Lobby {
     this.url = foundryUrl(info, this.port, 'rp-' + peer.toString().slice(0, 24) + '.localhost');
     this.since = Date.now();
     this.current = { invite, id: saved?.id ?? randomUUID(), info };
-    void conn.closed().then(
-      () => this.end('Ведущий отключился или завершил сеанс.'),
-      () => this.end('Соединение прервано.'),
-    );
+    this.ticket = ticket;
+    if (ticket) this.guestKey = ep.secretKey().toBytes();
+    this.attach(conn, name);
     return this.current;
   }
   kick(id: string) {
     check(this.current?.privateKey, 'Только ведущий может отключать участников.');
-    this.peers.get(id)?.close();
+    this.tickets.revoke(id);
+    this.peers.get(id)?.close('kick');
     this.peers.delete(id);
   }
   private end(reason: string) {
@@ -279,11 +433,17 @@ export class Lobby {
     if (this.stopped) return;
     this.stopped = true;
     this.signalStop();
+    this.recovery.stop();
+    this.ticket = undefined;
+    this.guestKey?.fill(0);
+    this.guestKey = undefined;
+    this.tickets.clear();
+    clearInterval(this.monitor);
     clearInterval(this.watching);
     this.server?.close();
     for (const conn of this.pending) hangup(conn);
     this.pending.clear();
-    for (const p of this.peers.values()) p.close();
+    for (const p of this.peers.values()) p.close(this.current?.privateKey ? 'stop' : 'leave');
     this.peers.clear();
     // TCP sockets and peer handles are already closed. Relay cleanup can take much longer.
     if (this.ep) await deadline(this.ep.close(), 550, '').catch(() => {});

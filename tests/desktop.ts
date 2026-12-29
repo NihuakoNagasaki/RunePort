@@ -4,6 +4,9 @@ import { once } from 'node:events';
 import http from 'node:http';
 import { join } from 'node:path';
 import { mkdtempSync, mkdirSync, readFileSync } from 'node:fs';
+import { Lobby } from '../src/main/network/lobby';
+import { deadline } from '../src/main/network/tunnel';
+import { makeRoom } from '../src/main/security';
 
 const root = process.cwd();
 const cache = join(root, '.cache');
@@ -45,6 +48,54 @@ async function testDesktop() {
   assert.ok(addr && typeof addr !== 'string');
   let page = await launch();
   const shot = (name: string) => page.screenshot({ path: join(cache, name + '.png') });
+  if (process.argv.includes('--recover')) {
+    const host = new Lobby('Ведущий', {}, () => {});
+    const password = 'Пароль тестового сеанса';
+    const room = await makeRoom({
+      name: 'Дорога к перевалу',
+      kind: 'foundry',
+      secure: false,
+      port: addr.port,
+      prefix: '',
+      password,
+    });
+    try {
+      await host.host(room);
+      await deadline(host['ep']!.online(), 50000, 'Сеть iroh недоступна');
+      await page.fill('#join-home [name=invite]', room.invite);
+      await page.fill('#join-home [name=password]', password);
+      await page.click('#join-home button');
+      await page.waitForSelector('.endpoint, #toast.fail:not([hidden])', { timeout: 155000 });
+      assert.ok(await page.locator('.endpoint').isVisible(), await page.locator('#toast').innerText());
+      const url = await page.locator('.endpoint').innerText();
+      const member = host.state()!.members[0].id;
+      console.log('Initial protected session established');
+      const drop = async () => {
+        const peer = host['peers'].get(member)!;
+        console.log('Simulating a lost connection', new Date().toISOString());
+        peer.conn.close(0n, Buffer.from('test outage'));
+        await page.waitForSelector('.recovery', { timeout: 95000 });
+        console.log('Guest is recovering', new Date().toISOString());
+      };
+      await drop();
+      await shot('recovery');
+      await page.waitForSelector('.liveflag:not(.waiting)', { timeout: 305000 });
+      assert.equal(await page.locator('.endpoint').innerText(), url);
+      assert.equal(host.state()!.members[0].id, member);
+      const response = await fetch('http://127.0.0.1:' + new URL(url).port);
+      assert.ok((await response.text()).includes('RunePort test'));
+      console.log('Session recovered on original guest port with the same peer identity.');
+      await drop();
+      await page.click('.recovery [data-do=stop]');
+      await page.waitForSelector('.hero');
+      await page.waitForTimeout(1500);
+      assert.equal(host.state()!.members.length, 0);
+      console.log('Desktop cancellation OK');
+    } finally {
+      await host.close();
+    }
+    return;
+  }
   await shot('home');
   await desktop!.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].setSize(880, 640));
   await page.waitForFunction(() => window.innerWidth <= 880);
@@ -124,6 +175,7 @@ async function testDesktop() {
     await page.click('#confirm button.danger');
     await page.waitForSelector('[data-do="kick"]', { state: 'detached' });
     await guest.waitForSelector('.hero', { timeout: 45000 });
+    assert.match(await guest.locator('.notice').innerText(), /отключил/);
     await desktop!.close();
     desktop = leader;
     leader = undefined;

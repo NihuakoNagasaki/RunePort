@@ -56,13 +56,18 @@ async function start(action: Extract<Action, { op: 'host' | 'join' | 'resume' }>
   check(!lobby, 'Сначала завершите текущий сеанс.');
   notice = '';
   busy = action.op === 'join' ? 'Подключение к ведущему…' : 'Запуск лобби…';
-  const next = new Lobby(profile.prefs.user, { relay: profile.prefs.relay }, (reason) => {
-    if (lobby === next) {
-      lobby = undefined;
-      notice = reason;
-      updateTray();
-    }
-  });
+  const next = new Lobby(
+    profile.prefs.user,
+    { relay: profile.prefs.relay },
+    (reason) => {
+      if (lobby === next) {
+        lobby = undefined;
+        notice = reason;
+        updateTray();
+      }
+    },
+    updateTray,
+  );
   lobby = next;
   try {
     if (action.op === 'join') {
@@ -126,6 +131,10 @@ async function perform(action: Action) {
     }
     case 'kick':
       return lobby?.kick(action.id);
+    case 'retry':
+      return lobby?.retryNow();
+    case 'online':
+      return lobby?.networkChanged();
     case 'settings':
       check(!lobby, 'Настройки можно изменить после завершения сеанса.');
       return profile.save({ prefs: validateSettings(action.prefs) });
@@ -169,10 +178,18 @@ function show() {
 function updateTray() {
   if (!tray || tray.isDestroyed()) return;
   const active = lobby?.state();
-  tray.setToolTip(active ? 'RunePort · ' + (active.own ? 'Лобби открыто' : 'Подключено') : 'RunePort');
+  tray.setToolTip(
+    active
+      ? 'RunePort · ' +
+          (active.recovery ? 'Восстановление соединения' : active.own ? 'Лобби открыто' : 'Подключено')
+      : 'RunePort',
+  );
   tray.setContextMenu(
     Menu.buildFromTemplate([
       { label: 'Открыть RunePort', click: show },
+      ...(active?.recovery
+        ? [{ label: 'Повторить сейчас', enabled: !!active.recovery.nextAt, click: () => lobby?.retryNow() }]
+        : []),
       { label: 'Завершить сеанс', enabled: !!active, click: () => void handle({ op: 'stop' }) },
       { type: 'separator' },
       { label: 'Выйти', click: () => app.quit() },

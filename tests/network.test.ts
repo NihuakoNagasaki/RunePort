@@ -168,11 +168,14 @@ test(
     await closed;
     await wait(100);
     assert.equal(guest.state(), undefined);
+    assert.equal(guest['recovery'].state, undefined);
+    assert.equal(guest['ticket'], undefined);
     assert.equal(host.state()?.members.length, 1);
     assert.ok(second.state());
     await host.close();
     await wait(120);
     assert.equal(second.state(), undefined);
+    assert.equal(second['recovery'].state, undefined);
     const restarted = new Lobby('Ведущий', local, () => {});
     all.push(restarted);
     await restarted.host(room);

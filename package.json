@@ -1,7 +1,7 @@
 {
   "name": "runeport",
   "productName": "RunePort",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "description": "Закрытые лобби для Foundry VTT и локальных TCP-сервисов",
   "author": "RunePort",
   "private": true,

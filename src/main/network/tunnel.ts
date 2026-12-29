@@ -112,8 +112,17 @@ export class Pipes {
   }
 }
 
-export async function listenLocal(port: number, pipes: Pipes, conn: Connection) {
-  const server = net.createServer({ allowHalfOpen: true }, (socket) => void pipes.guest(socket, conn));
+// The listener belongs to the lobby, not to an individual transport connection.
+// Never replay a previous TCP stream or buffer browser requests during an outage.
+export async function listenLocal(
+  port: number,
+  target: () => { pipes: Pipes; conn: Connection } | undefined,
+) {
+  const server = net.createServer({ allowHalfOpen: true }, (socket) => {
+    const active = target();
+    if (!active) return socket.destroy();
+    void active.pipes.guest(socket, active.conn);
+  });
   try {
     server.listen({ host: LOOPBACK, port, exclusive: true });
     await once(server, 'listening');

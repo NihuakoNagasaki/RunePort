@@ -190,34 +190,59 @@ function home() {
   ${lobbyList(data.cards.slice(0, 3))}`;
 }
 
+function countdown(retry: RecoveryState) {
+  const now = Date.now();
+  const left = Math.max(0, Math.ceil((retry.expiresAt - now) / 1000));
+  const seconds = Math.max(0, Math.ceil((retry.nextAt - now) / 1000));
+  const progress =
+    retry.nextAt >= retry.expiresAt
+      ? 'Можно повторить вручную'
+      : retry.nextAt && seconds
+        ? 'Следующая попытка через ' + seconds + ' с'
+        : 'Попытка №' + (retry.attempt + (retry.nextAt ? 1 : 0));
+  return progress + ' · Осталось ' + Math.floor(left / 60) + ':' + String(left % 60).padStart(2, '0');
+}
+function recoveryPanel(retry: RecoveryState, own: boolean) {
+  return `<div class="recovery">
+    <div class="row"><span class="recovery-icon">${icon('refresh', 21)}</span>
+     <div><h3>${own ? 'Восстанавливаем доступ к лобби' : 'Восстанавливаем соединение'}</h3>
+     <p id="countdown">${countdown(retry)}</p></div></div>
+    <p>${own ? 'Ключ лобби сохраняется. Игроки с RunePort 1.1 могут подключиться повторно автоматически.' : 'Локальный порт сохранён. Оставьте вкладку Foundry открытой.'}</p>
+    <div class="actions">
+      <button type="button" data-do="retry" ${retry.nextAt ? '' : 'disabled'}>${icon('refresh')}Повторить сейчас</button>
+      ${button('stop', 'Отмена', 'close', 'plain')}
+    </div></div>`;
+}
 function active() {
   const s = data.session,
     c = data.cards.find((c) => c.id === s?.id);
   if (!s || !c) return '';
+  const checking = !s.own && s.members[0]?.path === 'waiting';
   return `<div class="stack">
   <section class="panel box stack session">
-   <div class="heading"><span class="liveflag ${s.reachable ? '' : 'waiting'}">${s.own ? (s.reachable ? 'Лобби открыто' : 'Ожидание сети iroh…') : 'Подключено'}</span>
-   ${button('stop', s.own ? 'Остановить' : 'Выйти', s.own ? 'stop' : 'exit', 'danger')}</div>
+   <div class="heading"><span class="liveflag ${s.reachable && !checking ? '' : 'waiting'}">${s.recovery ? (s.own ? 'Связь с сетью iroh потеряна' : 'Соединение потеряно') : s.own ? (s.reachable ? 'Лобби открыто' : 'Ожидание сети iroh…') : checking ? 'Проверяем соединение…' : 'Подключено'}</span>
+   ${s.recovery ? '' : button('stop', s.own ? 'Остановить' : 'Выйти', s.own ? 'stop' : 'exit', 'danger')}</div>
+   ${s.recovery ? recoveryPanel(s.recovery, s.own) : ''}
    <div class="row">${tile(c.kind)}<div><h2>${esc(c.name)}</h2>
     <div class="meta">${mode(c)} ${dot} ${icon(c.locked ? 'lock' : 'key', 15)} ${access(c.locked)}</div></div></div>
    <div><small>${s.own ? 'Сервер на этом ПК' : 'Адрес на этом ПК'}</small>
     <span class="endpoint">${esc(s.url || '127.0.0.1:' + s.localPort)}</span></div>
-   <div class="actions">
+   <div class="actions" ${s.recovery ? 'hidden' : ''}>
     ${s.own ? button('copy', 'Скопировать ключ', 'copy', 'primary', c.id) : ''}
     ${s.url ? button('open', 'Открыть Foundry', 'external', s.own ? '' : 'primary') : ''}
    </div>
-   ${s.own ? '<p>Отправьте ключ игрокам. ' + (c.locked ? 'Передайте пароль отдельно.' : 'Войти может любой, у кого есть ключ.') + '</p>' : ''}
-   ${!s.reachable ? '<p>Подключение может занять до минуты. Если статус не меняется, проверьте интернет и адрес ретранслятора.</p>' : ''}
+   ${s.own && !s.recovery ? '<p>Отправьте ключ игрокам. ' + (c.locked ? 'Передайте пароль отдельно.' : 'Войти может любой, у кого есть ключ.') + '</p>' : ''}
+   ${!s.reachable && !s.recovery ? '<p>Подключение может занять до минуты. Если статус не меняется, проверьте интернет и адрес ретранслятора.</p>' : ''}
    ${data.prefs.tray ? '<p>При закрытии окна сеанс продолжится в трее.</p>' : ''}
   </section>
   ${s.own && c.kind === 'foundry' && (data.foundry.upnp !== false || data.foundry.admin === false) ? warn() : ''}
-  <section><div class="heading"><h2>${s.own ? 'Игроки · ' + s.members.length : 'Ведущий'}</h2></div>
+  <section ${s.recovery && !s.own ? 'hidden' : ''}><div class="heading"><h2>${s.own ? 'Игроки · ' + s.members.length : 'Ведущий'}</h2></div>
   <div class="list">${
     s.members
       .map(
         (m) => `<div class="item panel">
    <div class="tile">${icon('person', 20)}</div><div class="name"><b>${esc(m.name)}</b><small>${m.id.slice(0, 10)}</small></div>
-   <span class="online">${m.path === 'direct' ? 'Напрямую' : m.path === 'relay' ? 'Через ретранслятор' : 'Подключение'}${m.latency ? ' · ' + m.latency + ' мс' : ''}</span>
+   <span class="${m.path === 'waiting' ? 'accent' : 'online'}">${m.path === 'direct' ? 'Напрямую' : m.path === 'relay' ? 'Через ретранслятор' : 'Проверка связи'}${m.latency ? ' · ' + m.latency + ' мс' : ''}</span>
    ${s.own ? button('kick', 'Отключить', 'exit', 'plain', m.id) : ''}</div>`,
       )
       .join('') || `<div class="empty">${icon('users', 23)}<p>Пока никто не подключился</p></div>`
@@ -240,7 +265,7 @@ function settings() {
     <label>Адрес HTTPS<input type="url" name="relay" maxlength="511" placeholder="По умолчанию — публичные узлы iroh" value="${esc(p.relay)}"></label>
     <p>Если используете свой сервер, укажите одинаковый адрес у ведущего и игроков. Для возврата к публичным узлам очистите поле.</p>
    </div></details>
-  <hr><p>Профиль и ключи защищены учётной записью Windows. RunePort 1.0.0 · x64</p>
+  <hr><p>Профиль и ключи защищены учётной записью Windows. RunePort 1.1.0 · x64</p>
   <div class="actions"><button class="primary" ${data.session ? 'disabled' : ''}>Сохранить</button></div></form>`;
 }
 function render() {
@@ -397,6 +422,7 @@ document.addEventListener('click', (event) => {
       break;
     case 'dismiss':
     case 'open':
+    case 'retry':
       void runAction({ op });
       break;
     case 'refresh':
@@ -415,7 +441,7 @@ document.addEventListener('click', (event) => {
     case 'kick':
       confirmDo(
         'Отключить игрока?',
-        'Текущий сеанс игрока завершится. Он сможет снова войти по ключу.',
+        'Автоматический вход прекратится. Игрок сможет войти вручную по ключу.',
         'Отключить',
         () => runAction({ op, id }),
       );
@@ -495,7 +521,16 @@ async function update() {
   if (pending) return;
   const prev = data ? viewState(data) : '';
   const sessionEnded = !!data?.session && !next.session;
+  const restored = data?.session?.recovery && next.session?.reachable && !next.session.recovery;
   data = next;
+  if (restored)
+    flash(
+      next.session?.own
+        ? 'Лобби снова доступно'
+        : 'Связь восстановлена. Если игра не отвечает, обновите вкладку Foundry.',
+    );
   if (prev !== viewState(data) && (screenName !== 'settings' || !prev || sessionEnded)) render();
+  const clock = el('countdown');
+  if (clock && data.session?.recovery) clock.textContent = countdown(data.session.recovery);
 }
-void update().then(() => window.setInterval(() => void update(), 1500));
+void update().then(() => window.setInterval(() => void update(), 500));

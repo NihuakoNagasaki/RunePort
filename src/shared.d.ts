@@ -23,6 +23,11 @@ interface Preferences {
   relay: string;
   tray: boolean;
 }
+interface RecoveryState {
+  attempt: number;
+  nextAt: number;
+  expiresAt: number;
+}
 interface RuneState {
   prefs: Preferences;
   cards: LobbyCard[];
@@ -35,6 +40,7 @@ interface RuneState {
     url: string;
     members: Member[];
     reachable: boolean;
+    recovery?: RecoveryState;
   };
   busy: string;
   notice: string;
@@ -50,7 +56,7 @@ interface LobbyInput {
   clearPassword?: boolean;
 }
 type Action =
-  | { op: 'state' | 'stop' | 'open' | 'dismiss' | 'refresh' }
+  | { op: 'state' | 'stop' | 'open' | 'dismiss' | 'refresh' | 'retry' | 'online' }
   | { op: 'host'; lobby: LobbyInput }
   | { op: 'resume'; id: string }
   | { op: 'copy' | 'rotate' | 'delete' | 'kick'; id: string }

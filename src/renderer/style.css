@@ -684,6 +684,23 @@ details[open] summary {
 .liveflag.waiting {
   color: var(--gold);
 }
+.recovery {
+  display: grid;
+  gap: 12px;
+  background: linear-gradient(112deg, #302922, #22252d);
+  border: 1px solid #5b4834;
+  border-radius: 12px;
+  padding: 18px;
+}
+.recovery-icon {
+  color: var(--gold);
+  animation: spin 4s linear infinite;
+  display: flex;
+}
+.recovery #countdown {
+  color: var(--gold);
+  font-variant-numeric: tabular-nums;
+}
 .session h2 {
   font-size: 28px;
   word-break: break-word;

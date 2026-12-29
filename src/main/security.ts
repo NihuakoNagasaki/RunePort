@@ -88,6 +88,45 @@ export function matchesToken(token: unknown, expected: Buffer) {
   const bytes = Buffer.from(token, 'base64url');
   return bytes.length === expected.length && timingSafeEqual(bytes, expected);
 }
+
+// Tickets live only in this host instance. The authenticated iroh identity must
+// match too, so another machine cannot resume with a copied ticket.
+export class SessionTickets {
+  private readonly tickets = new Map<string, { secret: Buffer; expires: number }>();
+  issue(id: string) {
+    this.revoke(id);
+    this.prune();
+    if (this.tickets.size >= 256) {
+      const stale = [...this.tickets].find(([, v]) => Number.isFinite(v.expires));
+      if (stale) this.revoke(stale[0]);
+    }
+    const secret = randomBytes(24);
+    this.tickets.set(id, { secret, expires: Infinity });
+    return secret.toString('base64url');
+  }
+  accepts(id: string, token: unknown) {
+    const ticket = this.tickets.get(id);
+    return !!ticket && ticket.expires > Date.now() && matchesToken(token, ticket.secret);
+  }
+  active(id: string) {
+    const ticket = this.tickets.get(id);
+    if (ticket) ticket.expires = Infinity;
+  }
+  pause(id: string, lifetime: number) {
+    const ticket = this.tickets.get(id);
+    if (ticket) ticket.expires = Date.now() + lifetime;
+  }
+  revoke(id: string) {
+    this.tickets.get(id)?.secret.fill(0);
+    this.tickets.delete(id);
+  }
+  prune() {
+    for (const [id, ticket] of this.tickets) if (ticket.expires <= Date.now()) this.revoke(id);
+  }
+  clear() {
+    for (const id of this.tickets.keys()) this.revoke(id);
+  }
+}
 export function validatePassword(password: unknown): asserts password is string {
   check(typeof password === 'string' && password.length <= 128, 'Допустим пароль длиной до 128 символов.');
 }

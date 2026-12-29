@@ -8,7 +8,7 @@ export interface Network {
   localTest?: boolean;
   testAddress?: string;
 }
-export async function endpoint(net: Network, secret?: string) {
+export async function endpoint(net: Network, secret?: string, guestKey?: Uint8Array) {
   const builder = Endpoint.builder();
   if (net.localTest) {
     builder.applyMinimal();
@@ -21,7 +21,7 @@ export async function endpoint(net: Network, secret?: string) {
   if (secret) {
     builder.secretKey(Buffer.from(secret, 'base64url'));
     builder.alpns([ALPN]);
-  }
+  } else if (guestKey) builder.secretKey(guestKey);
   return builder.bind();
 }
 
@@ -34,7 +34,14 @@ export async function connect(ep: Endpoint, peer: EndpointId, net: Network) {
   const message = 'Не удалось найти лобби. Проверьте ключ, интернет и запуск лобби у ведущего.';
   try {
     if (!net.localTest) await deadline(ep.online(), 30000, 'Сеть iroh недоступна.');
-    const conn = await deadline(ep.connect(addr, ALPN), 40000, message);
+    const pending = ep.connect(addr, ALPN);
+    const conn = await deadline(pending, 40000, message).catch((e) => {
+      void pending.then(
+        (late) => hangup(late),
+        () => {},
+      );
+      throw e;
+    });
     if (!conn.remoteId().equals(peer)) {
       hangup(conn);
       throw new UserError('Адрес ведущего не совпадает с ключом.');
@@ -45,10 +52,14 @@ export async function connect(ep: Endpoint, peer: EndpointId, net: Network) {
     throw new UserError(message);
   }
 }
-export function hangup(conn: Connection) {
+export type CloseIntent = 'kick' | 'stop' | 'leave';
+export function hangup(conn: Connection, intent?: CloseIntent) {
   try {
-    conn.close(0n, Buffer.alloc(0));
+    conn.close(intent ? 41n : 0n, Buffer.from(intent ? 'runeport:' + intent : ''));
   } catch {}
+}
+export function isIntentional(reason: string, intent: CloseIntent) {
+  return reason.includes('runeport:' + intent);
 }
 export function member(conn: Connection, name: string): Member {
   const path = conn.paths().find((p) => p.isSelected);
@@ -59,14 +70,17 @@ export function member(conn: Connection, name: string): Member {
     latency: Math.round(path?.rttMs ?? 0),
   };
 }
-export function keepAlive(conn: Connection) {
+export function keepAlive(conn: Connection, received: () => void) {
   const timer = setInterval(() => {
     try {
       conn.sendDatagram(Buffer.from([0]));
     } catch {}
-  }, 9000);
+  }, 4000);
   void (async () => {
-    while (!conn.closeReason()) await conn.readDatagram();
+    while (!conn.closeReason()) {
+      await conn.readDatagram();
+      received();
+    }
   })()
     .catch(() => {})
     .finally(() => clearInterval(timer));
