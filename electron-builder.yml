@@ -1,0 +1,24 @@
+appId: io.runeport.desktop
+productName: RunePort
+artifactName: RunePort-${version}-${arch}.${ext}
+asar: true
+asarUnpack:
+  - "**/*.node"
+files:
+  - "out/src/**"
+  - "src/renderer/*.html"
+  - "src/renderer/*.css"
+  - "assets/*.png"
+  - "assets/*.svg"
+  - "package.json"
+  - "!**/*.map"
+npmRebuild: false
+win:
+  icon: assets/runeport.ico
+  target: portable
+  requestedExecutionLevel: asInvoker
+portable:
+  requestExecutionLevel: user
+electronLanguages:
+  - en-US
+  - ru

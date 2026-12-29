@@ -1,0 +1,37 @@
+{
+  "name": "runeport",
+  "productName": "RunePort",
+  "version": "1.0.0",
+  "description": "Закрытые лобби для Foundry VTT и локальных TCP-сервисов",
+  "author": "RunePort",
+  "private": true,
+  "main": "out/src/main/index.js",
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "start": "npm run build && electron .",
+    "test": "npm run build && node --test out/tests/*.test.js",
+    "test:desktop": "npm run build && node out/tests/desktop.js",
+    "test:online": "npm run build && node out/tests/desktop.js --network",
+    "art": "node assets/art.cjs",
+    "dist": "npm run build && electron-builder --win portable --x64"
+  },
+  "dependencies": {
+    "@number0/iroh": "2.0.0"
+  },
+  "overrides": {
+    "tar@<8.0.2": "^8.0.2",
+    "minimatch@>=7 <11.0.8": "^11.0.8",
+    "semver@>=7 <7.8.6": "7.8.6"
+  },
+  "devDependencies": {
+    "@resvg/resvg-js": "2.6.2",
+    "@types/node": "24.19.5",
+    "@types/ws": "8.18.2",
+    "electron": "45.8.2",
+    "electron-builder": "26.18.0",
+    "playwright-core": "1.66.1",
+    "prettier": "3.10.3",
+    "typescript": "5.9.3",
+    "ws": "8.23.4"
+  }
+}
