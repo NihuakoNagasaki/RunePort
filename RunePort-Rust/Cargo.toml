@@ -1,0 +1,52 @@
+[package]
+name = "runeport"
+version = "1.2.0"
+edition = "2024"
+description = "Закрытые лобби RunePort для Windows"
+
+[dependencies]
+anyhow = "1"
+arboard = { version = "3", default-features = false }
+base64 = "0.22"
+bytes = "1"
+eframe = { version = "0.32.3", default-features = false, features = ["default_fonts", "glow"] }
+http-body-util = "0.1"
+hyper = { version = "1", features = ["client", "server", "http1"] }
+hyper-util = { version = "0.1", features = ["tokio"] }
+image = { version = "0.25", default-features = false, features = ["png"] }
+iroh = "=1.7.0"
+parking_lot = "0.12"
+percent-encoding = "2"
+rand = "0.8"
+raw-window-handle = "0.6"
+regex = "1"
+scrypt = "0.11"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+subtle = "2"
+tokio = { version = "1", features = ["full","test-util"] }
+tokio-util = "0.7"
+tray-icon = "0.21"
+url = "2"
+uuid = {version = "1", features = ["v4"]}
+windows-sys = { version = "0.61", features = ["Win32_Security_Cryptography","Win32_System_Threading","Win32_UI_WindowsAndMessaging","Win32_UI_Shell","Win32_System_LibraryLoader"] }
+zeroize = "1"
+
+[build-dependencies]
+winresource = "0.1"
+
+[profile.release]
+strip = true
+
+[profile.dev]
+debug = 0
+
+[profile.dev.package.scrypt]
+opt-level = 3
+[profile.dev.package.salsa20]
+opt-level = 3
+
+
+[[test]]
+name = "desktop"
+harness = false
