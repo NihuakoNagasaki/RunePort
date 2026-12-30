@@ -207,7 +207,7 @@ function recoveryPanel(retry: RecoveryState, own: boolean) {
     <div class="row"><span class="recovery-icon">${icon('refresh', 21)}</span>
      <div><h3>${own ? 'Восстанавливаем доступ к лобби' : 'Восстанавливаем соединение'}</h3>
      <p id="countdown">${countdown(retry)}</p></div></div>
-    <p>${own ? 'Ключ лобби сохраняется. Игроки с RunePort 1.1 могут подключиться повторно автоматически.' : 'Локальный порт сохранён. Оставьте вкладку Foundry открытой.'}</p>
+    <p>${own ? 'Ключ лобби сохраняется. Игроки с RunePort 1.1 и новее могут подключиться повторно автоматически.' : 'Локальный порт сохранён. Оставьте вкладку Foundry открытой.'}</p>
     <div class="actions">
       <button type="button" data-do="retry" ${retry.nextAt ? '' : 'disabled'}>${icon('refresh')}Повторить сейчас</button>
       ${button('stop', 'Отмена', 'close', 'plain')}
@@ -265,7 +265,7 @@ function settings() {
     <label>Адрес HTTPS<input type="url" name="relay" maxlength="511" placeholder="По умолчанию — публичные узлы iroh" value="${esc(p.relay)}"></label>
     <p>Если используете свой сервер, укажите одинаковый адрес у ведущего и игроков. Для возврата к публичным узлам очистите поле.</p>
    </div></details>
-  <hr><p>Профиль и ключи защищены учётной записью Windows. RunePort 1.1.1 · x64</p>
+  <hr><p>Профиль и ключи защищены учётной записью Windows. RunePort 1.2.0 · x64</p>
   <div class="actions"><button class="primary" ${data.session ? 'disabled' : ''}>Сохранить</button></div></form>`;
 }
 function render() {

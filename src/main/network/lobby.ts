@@ -195,22 +195,19 @@ export class Lobby {
         this.recovery.start();
       }
     }, 2000);
-    if (this.gate) {
+    const gate = this.gate;
+    if (gate) {
       let offline = 0;
-      let unhealthySince = 0;
       let probing = false;
       this.watching = setInterval(async () => {
         if (this.stopped || probing) return;
         probing = true;
         try {
-          const status = await this.gate!.inspect(true);
+          const status = await gate.inspect(true);
           if (this.stopped) return;
           if (status === 'setup') return; // gate closes synchronously on confirmation
           offline = status === 'offline' ? offline + 1 : 0;
-          if (status === 'game' || [...this.peers.values()].some((p) => p.pipes.recentlyActive))
-            unhealthySince = 0;
-          else if (!unhealthySince) unhealthySince = Date.now();
-          if (offline >= 2 || (unhealthySince && Date.now() - unhealthySince >= 90000)) {
+          if (offline >= 2 || gate.inactiveMs >= 90000) {
             this.end('Foundry перестал отвечать. Лобби закрыто.');
           }
         } finally {

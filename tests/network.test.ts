@@ -214,3 +214,55 @@ test(
     client.destroy();
   },
 );
+
+test('TCP сохраняет обратное направление после FIN от любой стороны', { timeout: 12000 }, async (t) => {
+  const service = net.createServer({ allowHalfOpen: true });
+  const sockets = new Set<net.Socket>();
+  const track = (socket: net.Socket) => {
+    sockets.add(socket);
+    socket.once('close', () => sockets.delete(socket));
+    socket.on('error', () => socket.destroy());
+  };
+  // The host checks availability before any guest connects.
+  const room = await makeRoom({ ...input, kind: 'tcp', password: '', port: await listen(service) });
+  const host = new Lobby('Host', local, () => {});
+  t.after(async () => {
+    for (const socket of sockets) socket.destroy();
+    service.close();
+    await host.close();
+  });
+  const probe = once(service, 'connection');
+  await host.host(room);
+  (await probe)[0].destroy();
+  const player = new Lobby('Player', { ...local, testAddress: host.addressForTest }, () => {});
+  t.after(() => player.close());
+  await player.join(room.invite, '', 0);
+
+  const readAll = async (socket: net.Socket) => {
+    const chunks: Buffer[] = [];
+    socket.on('data', (chunk) => chunks.push(chunk));
+    await once(socket, 'end');
+    return Buffer.concat(chunks);
+  };
+  for (const clientFirst of [true, false]) {
+    const accepted = once(service, 'connection');
+    const client = net.createConnection({
+      host: LOOPBACK,
+      port: player.state()!.localPort,
+      allowHalfOpen: true,
+    });
+    track(client);
+    const [server] = (await accepted) as [net.Socket];
+    track(server);
+    const [sender, responder] = clientFirst ? [client, server] : [server, client];
+    const closed = Promise.all([once(sender, 'close'), once(responder, 'close')]);
+    const request = readAll(responder);
+    const response = readAll(sender);
+    sender.end('request');
+    assert.equal((await request).toString(), 'request');
+    const payload = randomBytes(256 * 1024 + 1);
+    responder.end(payload);
+    assert.ok((await response).equals(payload), 'После FIN должен прийти полный ответ');
+    await closed;
+  }
+});

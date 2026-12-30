@@ -3,7 +3,6 @@ import assert from 'node:assert/strict';
 import { once } from 'node:events';
 import { setTimeout as wait } from 'node:timers/promises';
 import http from 'node:http';
-import net from 'node:net';
 import { WebSocket, WebSocketServer } from 'ws';
 import { Lobby } from '../src/main/network/lobby';
 import { PasswordQueue } from '../src/main/network/password-queue';
@@ -20,9 +19,19 @@ async function until(condition: () => boolean, ms = 10000) {
 }
 async function fixture(t: TestContext, password = '') {
   let world = true,
+    unavailable = false,
     delay = 0,
     setupRequests = 0;
   const server = http.createServer(async (req, res) => {
+    if (unavailable && (req.url === '/' || req.url === '/socket.io/?transport=polling&sid=offline')) {
+      res.writeHead(503);
+      res.end('Overloaded');
+      return;
+    }
+    if (req.url === '/socket.io/?transport=polling&sid=game') {
+      res.end('playing');
+      return;
+    }
     if (req.url === '/') {
       if (delay) await wait(delay);
       if (res.destroyed) return;
@@ -73,12 +82,91 @@ async function fixture(t: TestContext, password = '') {
     setWorld: (value: boolean) => {
       world = value;
     },
+    setUnavailable: (value: boolean) => {
+      unavailable = value;
+    },
     setDelay: (value: number) => {
       delay = value;
     },
     setupRequests: () => setupRequests,
   };
 }
+
+async function monitoredGame(t: TestContext) {
+  t.mock.timers.enable({ apis: ['Date', 'setInterval'], now: Date.now() });
+  const f = await fixture(t);
+  await f.host.host(f.room);
+  const guest = f.guest();
+  await guest.join(f.room.invite, '', 0);
+  const base = 'http://127.0.0.1:' + guest.state()!.localPort;
+  const gate = f.host['gate']!;
+  const advance = async (ms: number) => {
+    t.mock.timers.tick(ms);
+    // Wait for the real HTTP probe started by the lobby's interval.
+    await gate.inspect();
+  };
+  return { ...f, base, advance };
+}
+
+test('gate errors and HTTP 503 do not keep an unavailable game alive', { timeout: 10000 }, async (t) => {
+  const f = await monitoredGame(t);
+  f.setUnavailable(true);
+  await f.advance(3000);
+  for (let i = 0; i < 6; i++) {
+    assert.ok(f.host.state());
+    const reply = await fetch(f.base);
+    assert.equal(reply.status, 503);
+    assert.match(await reply.text(), /RunePort/);
+    assert.equal((await fetch(f.base + '/setup')).status, 403);
+    const failedPoll = await fetch(f.base + '/socket.io/?transport=polling&sid=offline');
+    assert.equal(failedPoll.status, 503);
+    assert.equal(await failedPoll.text(), 'Overloaded');
+    assert.equal((await fetch(f.base + '/asset')).status, 200);
+    await f.advance(15000);
+  }
+  assert.equal(f.host.state(), undefined);
+  assert.equal(f.ends.length, 1);
+  assert.match(f.ends[0], /перестал отвечать/);
+});
+
+test('healthy probe resets the timeout after temporary overload', { timeout: 10000 }, async (t) => {
+  const f = await monitoredGame(t);
+  f.setUnavailable(true);
+  await f.advance(3000);
+  await f.advance(87000);
+  assert.ok(f.host.state());
+  f.setUnavailable(false);
+  await f.advance(3000);
+  assert.equal((await fetch(f.base)).status, 200);
+  f.setUnavailable(true);
+  await f.advance(3000);
+  await f.advance(87000);
+  assert.ok(f.host.state());
+  await f.advance(3000);
+  assert.equal(f.ends.length, 1);
+});
+
+test('WebSocket and polling replies count during failed probes', { timeout: 10000 }, async (t) => {
+  const f = await monitoredGame(t);
+  const socket = new WebSocket(f.base.replace('http:', 'ws:'));
+  await once(socket, 'open');
+  f.setUnavailable(true);
+  await f.advance(3000);
+  await f.advance(60000);
+  const message = once(socket, 'message');
+  socket.send('playing');
+  assert.equal((await message)[0].toString(), 'playing');
+  await f.advance(60000);
+  assert.ok(f.host.state());
+  socket.terminate();
+  const poll = await fetch(f.base + '/socket.io/?transport=polling&sid=game');
+  assert.equal(poll.status, 200);
+  assert.equal(await poll.text(), 'playing');
+  await f.advance(87000);
+  assert.ok(f.host.state());
+  await f.advance(3000);
+  assert.equal(f.ends.length, 1);
+});
 
 test(
   'six concurrent protected players pass through bounded verification FIFO',

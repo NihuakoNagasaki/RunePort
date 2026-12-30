@@ -61,6 +61,7 @@ export class FoundryGate {
   private pending?: Promise<FoundryStatus>;
   private status: FoundryStatus = 'game';
   private checkedAt = Date.now();
+  private inactiveSince?: number;
   private closed = false;
   port = 0;
 
@@ -90,6 +91,14 @@ export class FoundryGate {
     this.port = address.port;
   }
 
+  get inactiveMs() {
+    return this.inactiveSince === undefined ? 0 : Date.now() - this.inactiveSince;
+  }
+  // During a failed probe, count only data from an established game session.
+  // Gate errors, static assets and traffic sent by the guest are not evidence.
+  private readonly gameData = () => {
+    if (this.inactiveSince !== undefined) this.inactiveSince = Date.now();
+  };
   inspect(force = false) {
     if (this.closed) return Promise.resolve<FoundryStatus>('setup');
     if (this.pending) return this.pending;
@@ -99,6 +108,8 @@ export class FoundryGate {
         if (!this.closed) {
           this.status = status;
           this.checkedAt = Date.now();
+          if (status === 'game') this.inactiveSince = undefined;
+          else this.inactiveSince ??= this.checkedAt;
           if (status === 'setup') this.onSetup();
         }
         return status;
@@ -133,8 +144,10 @@ export class FoundryGate {
     }
     // A new game/join/Socket.IO handshake must confirm game mode. Existing
     // asset requests and game pipes are not dropped on one slow health probe.
-    const handshake =
-      path === '/' || (/^\/(?:join|game|socket\.io)\/?$/.test(path) && !(req.url || '').includes('sid='));
+    const socketIO = /^\/socket\.io\/?$/.test(path);
+    const query = socketIO ? new URLSearchParams(req.url?.split('?')[1]) : undefined;
+    const polling = query?.get('transport') === 'polling' && !!query.get('sid');
+    const handshake = path === '/' || /^\/(?:join|game)\/?$/.test(path) || (socketIO && !polling);
     if (
       this.closed ||
       this.status === 'setup' ||
@@ -173,6 +186,9 @@ export class FoundryGate {
           return;
         }
         res.writeHead(reply.statusCode || 502, headers(reply.headers));
+        if (polling && res.statusCode >= 200 && res.statusCode < 300) {
+          reply.once('end', this.gameData);
+        }
         reply.on('error', () => res.destroy());
         reply.pipe(res);
       },
@@ -253,8 +269,12 @@ export class FoundryGate {
       for (let i = 0; i < reply.rawHeaders.length; i += 2)
         lines.push(reply.rawHeaders[i] + ': ' + reply.rawHeaders[i + 1]);
       socket.write(lines.join('\r\n') + '\r\n\r\n');
-      if (remoteHead.length) socket.write(remoteHead);
+      if (remoteHead.length) {
+        this.gameData();
+        socket.write(remoteHead);
+      }
       if (head.length) remote.write(head);
+      remote.on('data', this.gameData);
       socket.pipe(remote).pipe(socket);
       remote.once('close', () => socket.destroy());
       socket.once('close', () => remote.destroy());
