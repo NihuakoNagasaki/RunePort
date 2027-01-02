@@ -56,6 +56,30 @@ struct Form {
     password: Zeroizing<String>,
     invite: String,
 }
+impl Form {
+    fn host_action(&self, old: Option<Room>) -> Start {
+        let info = Info {
+            name: self.name.clone(),
+            port: self.port.trim().parse().unwrap_or(0),
+            kind: if self.tcp { Kind::Tcp } else { Kind::Foundry },
+            prefix: self.prefix.trim().into(),
+            secure: self.secure,
+            locked: false,
+        };
+        // Keep the masked draft until the operation succeeds or the dialog closes.
+        Start::Host(
+            info,
+            old,
+            self.password.clone(),
+            self.clear && self.password.is_empty(),
+        )
+    }
+
+    fn join_action(&mut self, saved: Option<&Room>, port: u16) -> Start {
+        let invite = saved.map_or(&self.invite, |r| &r.invite).clone();
+        Start::Join(invite, std::mem::take(&mut self.password), port)
+    }
+}
 pub struct View {
     pub app: App,
     pub page: Page,
@@ -88,6 +112,9 @@ impl View {
         }
     }
     fn go(&mut self, page: Page) {
+        if page != Page::Home {
+            self.home.password = Zeroizing::default();
+        }
         if page == Page::Settings {
             self.prefs = self.app.profile.prefs.clone();
             self.default_port = self.prefs.foundry_port.to_string();
@@ -98,6 +125,7 @@ impl View {
     fn stop(&mut self) {
         self.app.stop();
         self.dialog = None;
+        self.form = Form::default();
         self.go(Page::Home)
     }
     fn copy(&mut self, r: &Room) {
@@ -412,5 +440,64 @@ impl eframe::App for Desktop {
             self.show(ctx)
         }
         ctx.request_repaint_after(Duration::from_millis(250));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn host_retry_keeps_new_password_but_guest_submit_clears_it() {
+        let mut form = Form {
+            name: "Group".into(),
+            password: Zeroizing::new("new password".into()),
+            ..Default::default()
+        };
+        let Start::Host(invalid, _, first, _) = form.host_action(None) else {
+            panic!()
+        };
+        assert!(crate::security::make_room(invalid, None, &first, false).is_err());
+        form.port = "30000".into();
+        let Start::Host(info, _, retry, clear) = form.host_action(None) else {
+            panic!()
+        };
+        assert_eq!(*retry, *first);
+        let room = crate::security::make_room(info, None, &retry, clear).unwrap();
+        assert!(room.info.locked);
+        form.clear = true;
+        form.password = Zeroizing::new("replacement".into());
+        drop(form.host_action(Some(room.clone())));
+        let Start::Host(_, _, edited, clear) = form.host_action(Some(room)) else {
+            panic!()
+        };
+        assert_eq!(edited.as_str(), "replacement");
+        assert!(!clear);
+        drop(form.join_action(None, 0));
+        assert!(form.password.is_empty());
+    }
+
+    #[test]
+    fn password_widget_retains_no_undo_history() {
+        let ctx = Context::default();
+        setup(&ctx);
+        let mut password = String::new();
+        for frame in 0..3 {
+            let mut input = RawInput::default();
+            if frame == 1 {
+                input.events.push(Event::Text("secret".into()));
+            }
+            let _ = ctx.run(input, |ctx| {
+                CentralPanel::default().show(ctx, |ui| {
+                    let response = field(ui, "Password", &mut password, "", true, 200.);
+                    response.request_focus();
+                    let state = TextEdit::load_state(ctx, response.id).unwrap();
+                    let empty = (Default::default(), String::new());
+                    assert!(!state.undoer().has_undo(&empty));
+                    assert!(!state.undoer().has_redo(&empty));
+                });
+            });
+        }
+        assert_eq!(password, "secret");
     }
 }

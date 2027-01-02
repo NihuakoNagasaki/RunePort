@@ -98,14 +98,20 @@ pub fn field(
         ui.set_width(width);
         ui.spacing_mut().item_spacing.y = 5.;
         ui.label(title(name, 13.).color(Color32::from_rgb(200, 209, 221)));
-        ui.add_sized(
+        let response = ui.add_sized(
             [width, 40.],
             TextEdit::singleline(text)
                 .margin(Margin::symmetric(12, 9))
                 .password(secret)
                 .hint_text(RichText::new(hint).color(FAINT))
                 .char_limit(if secret { 128 } else { 512 }),
-        )
+        );
+        // egui 0.32 records unmasked text for Undo even in password mode.
+        if secret && let Some(mut state) = TextEdit::load_state(ui.ctx(), response.id) {
+            state.clear_undoer();
+            state.store(ui.ctx(), response.id);
+        }
+        response
     })
     .inner
 }

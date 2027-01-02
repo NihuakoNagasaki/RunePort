@@ -1,8 +1,16 @@
 # RunePort Rust · Windows x64
 
-[**Скачать RunePort Rust 1.2.0 для Windows x64**](https://github.com/NihuakoNagasaki/RunePort/releases/download/v1.2.0-rust/RunePort-Rust-1.2.0-x64.exe)
+[**Скачать RunePort Rust 1.2.1 для Windows x64**](https://github.com/NihuakoNagasaki/RunePort/releases/download/v1.2.1-rust/RunePort-Rust-1.2.1-x64.exe) · [SHA-256](https://github.com/NihuakoNagasaki/RunePort/releases/download/v1.2.1-rust/SHA256SUMS.txt)
 
-Запустите `dist\RunePort-Rust-1.2.0-x64.exe`. Для обычной работы достаточно одного EXE. Он использует системную графику OpenGL, шрифты Windows, DPAPI и сетевые службы iroh. Приложение не подписано.
+Для обновления завершите предыдущую версию через трей и запустите `RunePort-Rust-1.2.1-x64.exe`. Лобби и ключи Rust 1.2.0 сохранятся. Для обычной работы достаточно одного EXE. Он использует системную графику OpenGL, шрифты Windows, DPAPI и сетевые службы iroh. Приложение не подписано.
+
+## Изменения в 1.2.1
+
+- Если запуск лобби не удался, пароль ведущего остаётся в открытой форме до успешного запуска или закрытия формы. При повторной попытке вводить его заново не нужно.
+- Поля пароля очищают историю отмены и повтора ввода.
+- После шести ошибок за минуту ограничение применяется к идентификатору участника. Другие игроки могут войти. При дальнейших ошибках общая очередь замедляет проверки.
+- Шлюз Foundry проверяет также страницы `/players` и `/stream`. Он проверяет навигационный HTML целиком и блокирует страницы больше 1 МиБ. Ограничение размера не распространяется на карты, музыку и другие игровые ресурсы.
+- Шлюз обслуживает до 192 соединений одновременно и освобождает зависшие соединения. Для WebSocket действует отдельный таймаут бездействия в три минуты.
 
 ## Игра
 
@@ -20,7 +28,7 @@
 
 ```powershell
 $electron = (Resolve-Path '..\node_modules\electron\dist\electron.exe').Path
-.\dist\RunePort-Rust-1.2.0-x64.exe --import-electron $electron
+.\dist\RunePort-Rust-1.2.1-x64.exe --import-electron $electron
 ```
 
 Используйте доверенный экземпляр Electron из исходного проекта под той же учётной записью Windows. Во временную папку копируются `Local State` и `profile.dat` из `%APPDATA%\RunePort`. Для чтения копии запускается короткий адаптер с официальным API safeStorage. Данные передаются в Rust по каналу процесса, проверяются и сохраняются через Windows DPAPI. Исходные файлы остаются на месте.
@@ -35,7 +43,7 @@ $electron = (Resolve-Path '..\node_modules\electron\dist\electron.exe').Path
 .\build-package.ps1
 ```
 
-После этого файл `dist\RunePort-Rust-1.2.0-x64.exe` готов к запуску; рядом создаётся `SHA256SUMS.txt`. Для обычного запуска Rust и Node.js не требуются.
+После сборки запустите `dist\RunePort-Rust-1.2.1-x64.exe`. Рядом создаётся `SHA256SUMS.txt`. Для обычного запуска Rust и Node.js не требуются.
 
 В текущем рабочем каталоге оставлены локальные Rust 1.101.0 и MinGW-w64. Чтобы воспользоваться именно ими, выполните в PowerShell из этой папки
 

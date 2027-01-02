@@ -51,6 +51,12 @@ fn management_and_ambiguous_routes() {
     );
     assert_eq!(game_path("/world/game?q=%25", "world").unwrap(), "/game");
     assert_eq!(game_path("/other/game", "world"), None);
+    for route in ["join", "game", "players", "stream"] {
+        let path = game_path(&format!("/world/{route}/?q=1"), "world").unwrap();
+        assert!(game_page(&path));
+    }
+    assert!(!game_page("/modules/game"));
+    assert!(!game_page("/"));
     assert!(redirect("http://example.org/world/join", &info(), true).is_none());
 }
 #[test]
@@ -104,11 +110,14 @@ async fn password_limits_and_editor() {
     let cleared = make_room(info(), Some(retained), "", true).unwrap();
     assert!(!cleared.info.locked && cleared.verifier.is_none());
     let queue = std::sync::Arc::new(Queue::default());
+    let peer = iroh::SecretKey::generate().public();
+    let other = iroh::SecretKey::generate().public();
+    let password = |s: &str| zeroize::Zeroizing::new(s.to_owned());
     let mut jobs = tokio::task::JoinSet::new();
     for _ in 0..8 {
         let q = queue.clone();
         let v = v.clone();
-        jobs.spawn(async move { q.check("bad".to_string(), v).await });
+        jobs.spawn(async move { q.check(peer, password("bad"), v).await });
     }
     let mut rejected = 0;
     while let Some(result) = jobs.join_next().await {
@@ -118,10 +127,14 @@ async fn password_limits_and_editor() {
         }
     }
     assert_eq!(rejected, 2);
-    assert_eq!(queue.check("123456".into(), v.clone()).await, None);
+    assert_eq!(queue.check(peer, password("123456"), v.clone()).await, None);
+    assert_eq!(
+        queue.check(other, password("123456"), v.clone()).await,
+        Some(true)
+    );
     tokio::time::pause();
     advance(Duration::from_secs(61)).await;
-    assert_eq!(queue.check("123456".into(), v).await, Some(true));
+    assert_eq!(queue.check(peer, password("123456"), v).await, Some(true));
 }
 #[tokio::test(start_paused = true)]
 async fn timeout_resets_only_for_game_data() {

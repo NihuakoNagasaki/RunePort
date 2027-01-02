@@ -142,6 +142,30 @@ pub fn management(path: &str) -> bool {
         "setup" | "auth" | "license" | "update" | "admin" | "shutdown"
     )
 }
+pub fn game_page(path: &str) -> bool {
+    matches!(
+        path.trim_end_matches('/'),
+        "/join" | "/game" | "/players" | "/stream"
+    )
+}
+
+// Inspect complete navigation documents before exposing any bytes to a guest.
+// Large media and module assets are streamed separately by the gateway.
+pub const MAX_PAGE_BYTES: usize = 1024 * 1024;
+pub(crate) async fn read_page(
+    body: &mut hyper::body::Incoming,
+) -> Result<Option<Vec<u8>>, hyper::Error> {
+    let mut buf = Vec::new();
+    while let Some(frame) = body.frame().await {
+        if let Ok(data) = frame?.into_data() {
+            if data.len() > MAX_PAGE_BYTES - buf.len() {
+                return Ok(None);
+            }
+            buf.extend_from_slice(&data);
+        }
+    }
+    Ok(Some(buf))
+}
 pub fn redirect(location: &str, info: &Info, same_origin: bool) -> Option<String> {
     let base = Url::parse(&info.url("127.0.0.1", info.port)).ok()?;
     let url = base.join(location).ok()?;
@@ -187,30 +211,16 @@ async fn check(info: &Info) -> anyhow::Result<Status> {
             .and_then(|s| redirect(s, info, true));
         return Ok(match path.as_deref() {
             Some(p) if management(p) => Setup,
-            Some(p)
-                if matches!(
-                    p.trim_end_matches('/'),
-                    "/join" | "/game" | "/players" | "/stream"
-                ) =>
-            {
-                Game
-            }
+            Some(p) if game_page(p) => Game,
             _ => Unknown,
         });
     }
     if res.status() != 200 {
         return Ok(Unknown);
     }
-    let mut buf = Vec::new();
-    while let Some(frame) = res.body_mut().frame().await {
-        if let Ok(data) = frame?.into_data() {
-            buf.extend_from_slice(&data);
-        }
-        if buf.len() >= 65536 {
-            break;
-        }
-    }
-    Ok(classify(&buf))
+    Ok(read_page(res.body_mut())
+        .await?
+        .map_or(Unknown, |buf| classify(&buf)))
 }
 pub async fn probe(info: &Info) -> Status {
     if info.secure {

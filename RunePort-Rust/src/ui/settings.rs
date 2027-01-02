@@ -23,7 +23,7 @@ impl View {
  ui.add_enabled_ui(enabled,|ui|{field(ui,"Адрес HTTPS",&mut self.prefs.relay,"По умолчанию используются публичные узлы iroh",false,ui.available_width());});
  muted(ui,"Укажите одинаковый адрес у ведущего и игроков. Для возврата к публичным узлам очистите поле.");
  });
- ui.separator();muted(ui,"Профиль и ключи защищены учётной записью Windows. RunePort 1.2.0 · Rust · x64");
+ ui.separator();muted(ui,concat!("Профиль и ключи защищены учётной записью Windows. RunePort ", env!("CARGO_PKG_VERSION"), " · Rust · x64"));
  if ui.add_enabled_ui(enabled,|ui|primary(ui,"Сохранить")).inner{
  self.prefs.foundry_port=self.default_port.trim().parse().unwrap_or(0);
  let mut profile=self.app.profile.clone();profile.prefs=self.prefs.clone();

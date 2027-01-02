@@ -88,6 +88,42 @@ async fn echo() -> u16 {
     port
 }
 #[tokio::test]
+async fn password_lockout_is_local_to_one_guest() {
+    let host = Session::host(
+        room(echo().await, Kind::Tcp, "secret"),
+        "Host".into(),
+        local(),
+    )
+    .await
+    .unwrap();
+    for _ in 0..6 {
+        let error = join(&host, "wrong").await.err().unwrap();
+        assert!(error.to_string().contains("Неверный пароль"), "{error}");
+    }
+    let error = join(&host, "secret").await.err().unwrap();
+    assert!(
+        error.to_string().contains("Слишком много попыток"),
+        "{error}"
+    );
+    let guest = Session::join(
+        &host.room.invite,
+        "Other".into(),
+        "secret".into(),
+        0,
+        None,
+        client(&host),
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        exchange(guest.port, b"still available").await,
+        b"still available"
+    );
+    guest.shutdown().await;
+    host.shutdown().await;
+}
+
+#[tokio::test]
 async fn reverse_fin_and_port_conflict() {
     let server = TcpListener::bind((LOCAL, 0)).await.unwrap();
     let port = server.local_addr().unwrap().port();
@@ -218,9 +254,27 @@ async fn foundry_http_upgrade_and_setup() {
                     return;
                 }
                 let body = if setup.load(Ordering::SeqCst) || request.contains("GET /join ") {
-                    "<body id='setup'>PRIVATE"
+                    "<body id='setup'>PRIVATE".to_owned()
+                } else if request.contains("GET /players/") {
+                    format!(
+                        "<body id='players'>{}<form id='setup'>PRIVATE",
+                        " ".repeat(80_000)
+                    )
+                } else if request.contains("GET /stream ") {
+                    "<body id='setup'>PRIVATE".to_owned()
+                } else if request.contains("GET /game?large") {
+                    format!(
+                        "<body id='game'>PRIVATE{}",
+                        "x".repeat(runeport::foundry::MAX_PAGE_BYTES)
+                    )
+                } else if request.contains("GET /game?unknown") {
+                    "<body>PRIVATE".to_owned()
+                } else if request.contains("GET /game?long") {
+                    format!("<body id='game'>{}END", "x".repeat(90_000))
+                } else if request.contains("GET /modules/file.html") {
+                    format!("{}END", "x".repeat(runeport::foundry::MAX_PAGE_BYTES))
                 } else {
-                    "<body data-view='game'>world"
+                    "<body data-view='game'>world".to_owned()
                 };
                 let _=socket.write_all(format!("HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",body.len()).as_bytes()).await;
             });
@@ -233,6 +287,8 @@ async fn foundry_http_upgrade_and_setup() {
     let g = join(&host, "").await.unwrap();
     assert!(g.address.contains(".localhost:"));
     assert!(http(g.port, "/").await.contains("world"));
+    assert!(http(g.port, "/game?long").await.ends_with("END"));
+    assert!(http(g.port, "/modules/file.html").await.ends_with("END"));
     for path in [
         "/setup",
         "/%73etup",
@@ -240,6 +296,10 @@ async fn foundry_http_upgrade_and_setup() {
         "/license",
         "/api/setup",
         "/join",
+        "/players/?test",
+        "/stream",
+        "/game?large",
+        "/game?unknown",
     ] {
         let reply = http(g.port, path).await;
         assert!(

@@ -7,7 +7,7 @@ use super::{
 };
 use crate::{foundry, models::*, security::*};
 use anyhow::{Context, Result, bail, ensure};
-use iroh::{Endpoint, SecretKey, endpoint::Connection};
+use iroh::{Endpoint, EndpointId, SecretKey, endpoint::Connection};
 use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
 use std::{collections::HashMap, net::SocketAddr, sync::Arc, time::Duration};
@@ -20,6 +20,28 @@ use tokio::{
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 use zeroize::Zeroizing;
+
+// Reuse a guest's ephemeral identity for retries only. The host enforces the
+// limit using the transport identity, never the player-supplied display name.
+struct FailedLogin {
+    host: EndpointId,
+    user: String,
+    key: SecretKey,
+    at: Instant,
+}
+static FAILED_LOGINS: Mutex<Vec<FailedLogin>> = Mutex::new(Vec::new());
+
+fn login_key(host: EndpointId, user: &str) -> SecretKey {
+    let mut list = FAILED_LOGINS.lock();
+    list.retain(|last| last.at.elapsed() < Duration::from_secs(60));
+    if let Some(i) = list
+        .iter()
+        .position(|last| last.host == host && last.user == user)
+    {
+        return list.remove(i).key;
+    }
+    SecretKey::generate()
+}
 
 #[derive(Serialize, Deserialize)]
 struct Hello {
@@ -303,14 +325,28 @@ impl Session {
         password_len(&password)?;
         let (id, secret) = parse_invite(invite)?;
         let user = clean_name(&user)?;
-        let ep = network.bind(SecretKey::generate(), false).await?;
+        let ep = network.bind(login_key(id, &user), false).await?;
         let conn = network.connect(&ep, id).await?;
         let (info, name, ticket) = timeout(
             Duration::from_secs(78),
             authenticate(&conn, &user, &secret, &password, None),
         )
         .await
-        .context("Ведущий не ответил вовремя.")??;
+        .context("Ведущий не ответил вовремя.")?
+        .inspect_err(|_| {
+            close(&conn, "");
+            let mut list = FAILED_LOGINS.lock();
+            list.retain(|last| last.host != id || last.user != user);
+            if list.len() >= 8 {
+                list.remove(0);
+            }
+            list.push(FailedLogin {
+                host: id,
+                user: user.clone(),
+                key: ep.secret_key().clone(),
+                at: Instant::now(),
+            });
+        })?;
         drop(password);
         let listener = TcpListener::bind((LOCAL, requested))
             .await
@@ -498,9 +534,9 @@ impl Host {
             }
         } else if let Some(v) = &self.room.verifier {
             send(c, serde_json::json!({"code":"password"})).await?;
-            let password: String = receive(c).await?;
+            let password = Zeroizing::new(receive::<String>(c).await?);
             password_len(&password)?;
-            match self.queue.check(password, v.clone()).await {
+            match self.queue.check(c.remote_id(), password, v.clone()).await {
                 Some(true) => {}
                 Some(false) => return reject(c, "wrong").await,
                 None => return reject(c, "busy").await,

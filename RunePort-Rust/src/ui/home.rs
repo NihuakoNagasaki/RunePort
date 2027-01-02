@@ -196,8 +196,8 @@ impl View {
                             || ((invite.lost_focus() || pass.lost_focus())
                                 && ui.input(|i| i.key_pressed(Key::Enter)))
                         {
-                            let password = std::mem::take(&mut self.home.password);
-                            self.start(Start::Join(self.home.invite.clone(), password, 0));
+                            let action = self.home.join_action(None, 0);
+                            self.start(action);
                         }
                     },
                 );

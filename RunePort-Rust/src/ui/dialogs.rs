@@ -72,7 +72,13 @@ impl View {
             width,
         );
         if locked {
-            ui.checkbox(&mut f.clear, "Убрать пароль");
+            if !f.password.is_empty() {
+                f.clear = false;
+            }
+            ui.add_enabled(
+                f.password.is_empty(),
+                Checkbox::new(&mut f.clear, "Убрать пароль"),
+            );
         }
         if f.tcp {
             warn(
@@ -99,15 +105,7 @@ impl View {
                 "Создать и запустить"
             },
         ) {
-            let info = Info {
-                name: f.name.clone(),
-                port: f.port.trim().parse().unwrap_or(0),
-                kind: if f.tcp { Kind::Tcp } else { Kind::Foundry },
-                prefix: f.prefix.trim().into(),
-                secure: f.secure,
-                locked: false,
-            };
-            let action = Start::Host(info, old.clone(), std::mem::take(&mut f.password), f.clear);
+            let action = f.host_action(old.clone());
             self.start(action);
         }
     }
@@ -147,11 +145,7 @@ impl View {
                 self.notice = "Укажите порт от 1 до 65535.".into();
                 return;
             };
-            let action = Start::Join(
-                room.as_ref().map_or(&f.invite, |r| &r.invite).clone(),
-                std::mem::take(&mut f.password),
-                port,
-            );
+            let action = f.join_action(room.as_ref(), port);
             self.start(action);
         }
     }
